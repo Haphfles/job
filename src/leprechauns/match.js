@@ -12,11 +12,11 @@ export class Match {
   get R() { return ROUNDS[this.i]; }
   get level() { return JOBS[this.i].level; }
   // a step on the start screen: show that desk, ready to start from its first job
-  pick(l) { if (this.state !== 'menu' && l === this.level) return; const g = this.c.horde; this.clear(); this.state = 'menu'; this.i = first(l); this.take = 1; g.party = true; g.finale = false; g.cap = 3; g.quota = 4; this.settle(l); this.c.office.view(this.c.player); }
+  pick(l) { this.c.audio.start(); if (this.state !== 'menu' && l === this.level) return; const g = this.c.horde; this.clear(); this.state = 'menu'; this.i = first(l); this.take = 1; g.party = true; g.finale = false; g.cap = 3; g.quota = 4; this.settle(l); this.c.office.view(this.c.player); }
   // move in, with the light that goes with it
   settle(l) { const o = this.c.office; if (o.level === l) return; o.setLevel(l); this.c.setHour?.(o.pick(LEVELS[l].hour)); }
   // clear your desk: the room goes dark, and when it is light again you are somewhere else
-  move(i) { const o = this.c.office, P = this.c.player; this.i = i; this.state = 'move'; this.t = 0; this.there = false; this.take = 1; o.pitch.up(P); const g = this.c.horde; g.cap = 0; g.party = g.finale = false; reach(this.level); this.jingle(); }
+  move(i) { const o = this.c.office, P = this.c.player; this.i = i; this.state = 'move'; this.t = 0; this.there = false; this.take = 1; o.pitch.up(P); const g = this.c.horde; g.cap = 0; g.party = g.finale = false; reach(this.level); this.c.audio.promote?.(); }
   begin() { if (this.state === 'menu') { this.takes = 1; this.time = this.total = this.spare = this.outs = 0; this.whole = !this.i; if (INDOOR) this.clear(); this.intro(true); } }
   again() { if (this.state === 'lost' && this.t > 1.2) { this.retry(); return; } if (this.state !== 'end' || this.t < 2) return; this.take = this.takes = 1; this.time = this.total = this.spare = this.outs = 0; this.whole = true; if (INDOOR) { this.move(0); return; } this.i = 0; this.clear(); this.c.horde.finale = false; this.intro(); }
   clear() { const g = this.c.horde; for (const e of g.L) if (e.on) { if (!e.dead) g.puff(e.pos); e.on = false; e.ent = null; e.mesh.visible = false; } g.born = 0; }
@@ -29,7 +29,7 @@ export class Match {
   soaked(e) { if (this.state !== 'play') return; this.done++; this.total++; if (!INDOOR) { this.done = Math.min(this.R.n, this.done); this.check(); } void e; }
   out() { this.outs = (this.outs || 0) + 1; this.fell = 0; }
   check() { if (this.state !== 'play') return; if (INDOOR ? this.c.office.pitch.done : this.done >= this.R.n) { this.state = 'won'; this.t = 0; if (!INDOOR) this.c.player.slow = .5; this.jingle(); if (this.i === ROUNDS.length - 1) this.fin = true; } }
-  jingle(k = 1) { const a = this.c.audio; if (a.x) [0, 4, 7, 12, 7, 12, 16].forEach((n, i) => a.tone(.12 + i * .11, .30, 523 * 2 ** (n / 12), 522 * 2 ** (n / 12), .05 * k, 'triangle')); }
+  jingle(k = 1) { const a = this.c.audio; if (a.win) { a.win(k); return; } if (a.x) [0, 4, 7, 12, 7, 12, 16].forEach((n, i) => a.tone(.12 + i * .11, .30, 523 * 2 ** (n / 12), 522 * 2 ** (n / 12), .05 * k, 'triangle')); }
   sad() { const a = this.c.audio; if (a.x) [7, 6, 5, 4].forEach((n, i) => a.tone(.1 + i * .26, i === 3 ? .8 : .24, 262 * 2 ** (n / 12), 258 * 2 ** (n / 12), .07, 'sawtooth')); }
   // soaked through. In the office you wring out your jumper and go back to your desk; in the field the round starts over
   down() { const P = this.c.player, g = this.c.horde; if (this.c.office) { P.dead = false; P.hp = 100; P.bat = -60; P.stun = -9; for (const e of g.L) if (e.on && !e.dead && !e.down && !e.ent && e.pos.distanceTo(P.pos) < 4) g.go(e, 'off', 2.2); g.next = 3; return; } this.take++; this.takes++; this.clear(); this.reset(); this.intro(); }
@@ -38,7 +38,7 @@ export class Match {
   update(dt, P, live) {
     const g = this.c.horde, s = this.state, r = this.R, o = this.c.office, paused = !live && s !== 'menu' && !P.dead; if (!paused) this.t += dt; const t = this.t; this.fell = (this.fell ?? 9) + dt;
     if (s === 'intro' && live && (t > (o ? 2.6 : 3.2) || o && t > .5 && o.pitch.p > 0)) { this.state = 'play'; this.t = 0; if (o) { g.cap = r.cap; } else { g.party = false; g.turn(); } }
-    else if (s === 'play' && live && o) { const was = this.left; this.left = Math.max(0, this.left - dt); this.time += dt; if (this.left < 10.05 && Math.ceil(was) !== Math.ceil(this.left)) this.c.audio.tone?.(0, .06, 880, 870, .07, 'square'); if (r.boss && !this.boss && TIME - this.left > r.boss) { this.boss = g.bigFella(P); this.bossT = t; } this.check(); if (this.state === 'play' && this.left <= 0) { this.state = 'lost'; this.t = 0; this.sad(); o.pitch.up(P); g.cap = 0; g.mock?.(P); } }
+    else if (s === 'play' && live && o) { const was = this.left; this.left = Math.max(0, this.left - dt); this.time += dt; if (this.left < 10.05 && Math.ceil(was) !== Math.ceil(this.left)) this.c.audio.tick?.(Math.ceil(this.left)); if (r.boss && !this.boss && TIME - this.left > r.boss) { this.boss = g.bigFella(P); this.bossT = t; } this.check(); if (this.state === 'play' && this.left <= 0) { this.state = 'lost'; this.t = 0; this.sad(); o.pitch.up(P); g.cap = 0; g.mock?.(P); } }
     else if (s === 'play' && live) { if (!P.dead) this.time += dt; if (r.boss && !this.boss && this.done >= r.n - 1) { this.boss = g.bigFella(P); this.bossT = t; } }
     else if (s === 'won') { P.hp = 100; if (o && t < .1 && !this.paid) { this.paid = 1; this.spare = (this.spare || 0) + this.left; g.cap = 0; for (const e of g.L) if (e.on && !e.dead && !e.down && !e.ent) { g.go(e, 'flee', 3); g.speak(e, 'squeal', true); } } if (t > 3.2 && live) { this.paid = 0; if (this.fin) { this.fin = false; o?.pitch.up(P); this.end(); } else if (o && JOBS[this.i + 1].level > this.level) this.move(this.i + 1); else { this.i++; this.take = 1; if (o) this.clear(); this.intro(); } } }
     else if (s === 'move') { P.hp = 100; if (!this.there && t > .75) { this.there = true; this.clear(); this.settle(this.level); o.pitch.round(this.i); o.pitch.take(P); } if (this.there && t > 3.6 && live) this.intro(); }
