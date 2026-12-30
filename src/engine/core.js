@@ -26,6 +26,8 @@ export const AIR = globalThis.document?.documentElement?.dataset?.game === 'drag
 export const INDOOR = globalThis.document?.documentElement?.dataset?.game === 'leprechauns' && QS.get('place') !== 'field' && !QS.has('bigmap') && !QS.has('nomap');
 // a phone or tablet gets the same land with lighter shading
 export const LITE = AIR && !QS.has('full') && (QS.has('lite') || !!globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches);
+// JOB on a phone: sharp first. The deck and the leprechauns get every pixel, the room behind them is lit more simply, and nothing is blurred or hazy
+export const LEAN = INDOOR && !QS.has('full') && (QS.has('lite') || QS.has('touch') || !!globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches);
 const u = v => ({ value: v });
 export const U = {
   uTab: u(texF), uTabL: u(texH), uTime: u(0), uFrame: u(0), uCamPos: u(V3()), uCamF: u(V3()), uRes: u(new THREE.Vector2(1, 1)),
@@ -131,7 +133,7 @@ float shTap(vec3 w){ vec3 a=(uShM0*vec4(w,1.)).xyz; if(all(lessThan(abs(a-.5),ve
 float gMicro=1.;${AIR ? FARSH : ''}
 float shadow(vec3 w,vec3 n){
   float r=ign(gl_FragCoord.xy)*6.2832; vec3 a=(uShM0*vec4(w+n*.034,1.)).xyz; float s=0.;
-  if(all(lessThan(abs(a-.5),vec3(.48)))){ for(int i=0;i<${LITE ? 4 : 8};i++){ float t=float(i)*2.39996+r,q=sqrt((float(i)+.5)/${LITE ? 4 : 8}.); s+=textureLod(uSh0,a+vec3(cos(t),sin(t),0.)*q*.00085,0.); } return s/${LITE ? 4 : 8}.; }
+  if(all(lessThan(abs(a-.5),vec3(.48)))){ for(int i=0;i<${LITE || LEAN ? 4 : 8};i++){ float t=float(i)*2.39996+r,q=sqrt((float(i)+.5)/${LITE || LEAN ? 4 : 8}.); s+=textureLod(uSh0,a+vec3(cos(t),sin(t),0.)*q*.00085,0.); } return s/${LITE || LEAN ? 4 : 8}.; }
   a=(uShM1*vec4(w+n*.17,1.)).xyz; if(all(lessThan(abs(a-.5),vec3(.49)))){ for(int i=0;i<5;i++){ float t=float(i)*2.39996+r,q=sqrt((float(i)+.5)/5.); s+=textureLod(uSh1,a+vec3(cos(t),sin(t),0.)*q*.0007,0.); } return s/5.; }
   return ${AIR ? 'farSh(w)' : '1.'}; }
 struct Surf{ vec3 alb; float rough; float metal; float ao; float trans; vec3 N; float spec; };
