@@ -1,0 +1,64 @@
+// Real people: a dressed human body on the Mixamo skeleton, driven by the FBX clips in /mixamo.
+// Drop any "FBX, 30 fps, without skin" download into that folder and it is picked up by its name (see SLOT).
+import * as THREE from 'three';
+import { FBXLoader } from '../../vendor/FBXLoader.js';
+import { V3, clamp, lerp, sstep } from '../engine/core.js';
+const Qt = THREE.Quaternion, M4 = THREE.Matrix4;
+export const NAMES = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', ...['Left', 'Right'].flatMap(s => ['Shoulder', 'Arm', 'ForeArm', 'Hand', 'UpLeg', 'Leg', 'Foot', 'ToeBase'].map(k => s + k))], NB = NAMES.length, I = Object.fromEntries(NAMES.map((k, i) => [k, i]));
+export const GUN = NB, GLOVE_L = NB + 1, GLOVE_R = NB + 2, NBONES = NB + 3;
+const PARENT = NAMES.map(k => k === 'Hips' ? -1 : k === 'Spine' ? 0 : k === 'Spine1' ? 1 : k === 'Spine2' ? 2 : k === 'Neck' ? 3 : k === 'Head' ? 4 : /Shoulder/.test(k) ? 3 : /UpLeg/.test(k) ? 0 : I[k] - 1);
+export const RIG = { armK: 1, bind: [], inv: [], off: [], restQ: [], S: 1, clips: {}, lod: [] };
+// what a file is used for, by name; a name with "rifle" wins over one without
+const SLOT = [['death', /death|dying|dead|knocked|trip|fall/i], ['hit', /hit|react|flinch/i], ['jump', /jump|vault|leap/i], ['dodge', /dodge|duck|esquiva/i], ['run', /run|jog|sprint/i], ['walk', /walk/i], ['wary', /wary|look|alert/i], ['idle', /idle|breath|aim|stand/i]];
+const strip = n => n.replace(/^mixamorig\d*:?/, '').replace(/^.*:/, '');
+
+export async function loadRig() {
+  const [buf, list] = await Promise.all([fetch('./assets/soldier.bin').then(r => r.arrayBuffer()), fetch('./mixamo/').then(r => r.ok ? r.json() : []).catch(() => [])]);
+  const n = new DataView(buf).getUint32(0, true), h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n))), at = 4 + n, TY = { '<f4': Float32Array, '|i1': Int8Array, '|u1': Uint8Array, '<u4': Uint32Array }, get = ([o, c, t]) => { const T = TY[t]; return new T(buf.slice(at + o, at + o + c * T.BYTES_PER_ELEMENT)); };
+  RIG.S = h.scale; const map = h.names.map((k, i) => { while (!(strip(k) in I)) { i = h.parent[i]; k = h.names[i]; } return I[strip(k)]; });
+  NAMES.forEach((k, i) => { const j = h.names.findIndex(q => strip(q) === k), m = new M4().fromArray(h.bind[j]), r = new M4().fromArray(h.rest[j]), p = V3(), q = new Qt(), s = V3(); m.decompose(p, q, s); m.compose(p, q, V3(1, 1, 1)); RIG.bind[i] = { p: p.clone(), q: q.clone(), m }; RIG.inv[i] = m.clone().invert(); r.decompose(p, q, s); RIG.restQ[i] = q.clone(); });
+  // offsets measured on the posed body, so bone lengths always match the mesh
+  NAMES.forEach((k, i) => { const a = PARENT[i]; RIG.off[i] = a < 0 ? V3() : RIG.bind[i].p.clone().sub(RIG.bind[a].p).applyQuaternion(RIG.bind[a].q.clone().invert()); });
+  RIG.off[I.Neck].multiplyScalar(.93); RIG.off[I.Head].multiplyScalar(.80); RIG.leg = RIG.off[I.LeftLeg].length() + RIG.off[I.LeftFoot].length(); RIG.hipH = RIG.bind[0].p.y;
+  RIG.lod = h.lod.map(e => { const J = get(e.J), W = get(e.W), c = J.length / 4, A = get(e.A), o = { p: get(e.P), n: get(e.N), m: get(e.M), j: new Uint8Array(c * 4), w: W, i: get(e.I), a: A }; for (let k = 0; k < J.length; k++) o.j[k] = map[J[k]]; return o; });
+  const L = new FBXLoader(), got = {}; if (!list.some(f => /\.fbx$/i.test(f))) await packed(got);
+  await Promise.all(list.filter(f => /\.fbx$/i.test(f)).map(async f => { const slot = SLOT.find(s => s[1].test(f)); if (!slot) return; try { const b = await fetch('./mixamo/' + encodeURIComponent(f)).then(r => r.arrayBuffer()), c = bake(L.parse(b, ''), f, slot[0]); if (c) (got[slot[0]] ||= []).push(c); } catch (e) { console.warn('Could not read clip', f, e.message); } }));
+  for (const k in got) { const r = got[k].filter(c => /rifle|gun/i.test(c.name)), a = r.length ? r : got[k]; a.sort((x, y) => x.name.length - y.name.length); RIG.clips[k] = /death|hit|dodge/.test(k) ? a : a[0]; }
+  if (!RIG.clips.idle || !RIG.clips.walk || !RIG.clips.run) throw new Error('mixamo folder needs an idle, a walk and a run clip'); return RIG;
+}
+// no FBX files in /mixamo (a fresh clone, or a plain web host): use the clips packed in assets/clips.bin
+async function packed(got) { const b = await fetch('./assets/clips.bin').then(r => r.arrayBuffer()), n = new DataView(b).getUint32(0, true), at = 4 + n; for (const { slot, Q, P, low, ...m } of JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n)))) (got[slot] ||= []).push({ ...m, Q: Float32Array.from(new Int16Array(b, at + Q, m.n * NB * 4), v => v / 32767), P: new Float32Array(b, at + P, m.n * 3), low: low === undefined ? undefined : new Float32Array(b, at + low, m.n) }); }
+// the same skeleton with other proportions: f scales single bones, k the whole body
+export function rigOf(f, k) { const R = { k, bind: [], inv: [], off: [], armK: (f.ForeArm || 1) * k, legK: f.Leg || 1 }; NAMES.forEach((n, i) => { const a = PARENT[i], b = n.replace(/^(Left|Right)/, ''); R.off[i] = a < 0 ? V3() : RIG.bind[i].p.clone().sub(RIG.bind[a].p).applyQuaternion(RIG.bind[a].q.clone().invert()).multiplyScalar((f[b] || 1) * k); const p = a < 0 ? RIG.bind[0].p.clone().multiplyScalar(k) : R.off[i].clone().applyQuaternion(RIG.bind[a].q).add(R.bind[a].p); R.bind[i] = { p, q: RIG.bind[i].q }; }); const dy = .096 * k - R.bind[I.LeftFoot].p.y; NAMES.forEach((n, i) => { const b = R.bind[i]; b.p.y += dy; b.m = new M4().compose(b.p, b.q, ONE); R.inv[i] = b.m.clone().invert(); }); R.hipH = R.bind[0].p.y; return R; }
+// one clip as plain numbers at 30 fps: 22 rotations and the hip path, scaled to this body
+function bake(root, name, slot) {
+  const a = root.animations[0]; if (!a) return null; const B = {}; root.traverse(o => { const k = strip(o.name); if (k in I && !B[k]) B[k] = o; }); const leg = B.LeftLeg.position.length() + B.LeftFoot.position.length(), k = RIG.leg / leg, T = {}; for (const t of a.tracks) { const [b, p] = t.name.split('.'), q = strip(b); if (q in I) T[q + '.' + p] = t.createInterpolant(); }
+  const n = Math.max(2, Math.round(a.duration * 30) + 1), Q = new Float32Array(n * NB * 4), P = new Float32Array(n * 3), rq = NAMES.map(b => B[b]?.quaternion), prev = new Float32Array(4);
+  for (let f = 0; f < n; f++) { const t = Math.min(a.duration, f / (n - 1) * a.duration); for (let b = 0; b < NB; b++) { const i = T[NAMES[b] + '.quaternion'], v = i ? i.evaluate(t) : rq[b]?.toArray() || [0, 0, 0, 1], o = (f * NB + b) * 4; let d = 0; if (f) for (let c = 0; c < 4; c++) d += Q[o - NB * 4 + c] * v[c]; for (let c = 0; c < 4; c++) Q[o + c] = d < 0 ? -v[c] : v[c]; } const h = T['Hips.position']?.evaluate(t) || B.Hips.position.toArray(); for (let c = 0; c < 3; c++) P[f * 3 + c] = h[c] * k; }
+  const C = { name, n, dur: a.duration, Q, P, off: 0, speed: 0, front: /front|forward/i.test(name), dist: Math.hypot(P[(n - 1) * 3] - P[0], P[(n - 1) * 3 + 2] - P[2]) };
+  if (slot !== 'death') { const dx = P[(n - 1) * 3] - P[0], dz = P[(n - 1) * 3 + 2] - P[2]; const once = /jump|dodge|hit/.test(slot); let mx = 0, mz = 0; for (let f = 0; f < n; f++) { P[f * 3] -= dx * f / (n - 1); P[f * 3 + 2] -= dz * f / (n - 1); mx += P[f * 3] / n; mz += P[f * 3 + 2] / n; } if (once) { mx = P[0]; mz = P[2]; } for (let f = 0; f < n; f++) { P[f * 3] -= mx; P[f * 3 + 2] -= mz; } } else { const x = P[0], z = P[2]; for (let f = 0; f < n; f++) { P[f * 3] -= x; P[f * 3 + 2] -= z; } }
+  // where the feet are: gives the natural speed, the step phase and the lowest point
+  const S = new Skel(), F = []; let lo = 9; for (let f = 0; f < n; f++) { S.sample(C, f / (n - 1)); S.root.set(0, 0, 0); S.yaw.identity(); S.fk(); const l = S.p[I.LeftFoot].clone(), r = S.p[I.RightFoot].clone(); F.push([l, r]); lo = Math.min(lo, l.y, r.y, S.p[I.LeftToeBase].y + .07, S.p[I.RightToeBase].y + .07); }
+  if (slot !== 'death') for (let f = 0; f < n; f++) P[f * 3 + 1] -= lo - .096;
+  if (slot === 'walk' || slot === 'run') { let s = 0, w = 0, bz = -9; for (let f = 1; f < n; f++) for (const e of [0, 1]) { const p = F[f][e], q = F[f - 1][e], v = (q.z - p.z) * 30, g = Math.exp(-(p.y - lo) * 45); if (v > 0) { s += v * g; w += g; } } C.speed = s / w; for (let f = 0; f < n; f++) if (F[f][0].z > bz) { bz = F[f][0].z; C.off = f / (n - 1); } C.stride = C.speed * C.dur; }
+  if (slot === 'death') for (let f = 0; f < n; f++) { S.sample(C, f / (n - 1)); S.fk(); let m = 9; for (const j of S.p) m = Math.min(m, j.y); C.low ||= new Float32Array(n); C.low[f] = Math.max(0, .07 - m); }
+  return C;
+}
+// how much each clip counts in a blend, sampled into local rotations; then turned into world space
+const _q = new Qt(), _r = new Qt(), _v = V3();
+export class Skel {
+  constructor(R = RIG) { this.R = R; this.l = NAMES.map((_, i) => RIG.restQ[i].clone()); this.q = NAMES.map(() => new Qt()); this.p = NAMES.map(() => V3()); this.adj = NAMES.map(() => null); this.hip = V3(0, R.hipH, 0); this.root = V3(); this.yaw = new Qt(); }
+  sample(c, t, k = 1) { t = (t % 1 + 1) % 1 || (t >= 1 ? 1 : 0); const f = t * (c.n - 1), a = Math.min(c.n - 2, Math.floor(f)), u = f - a, Q = c.Q; for (let b = 0; b < NB; b++) { const o = (a * NB + b) * 4, e = o + NB * 4; _q.set(Q[o] + (Q[e] - Q[o]) * u, Q[o + 1] + (Q[e + 1] - Q[o + 1]) * u, Q[o + 2] + (Q[e + 2] - Q[o + 2]) * u, Q[o + 3] + (Q[e + 3] - Q[o + 3]) * u).normalize(); k >= 1 ? this.l[b].copy(_q) : this.l[b].slerp(_q, k); } _v.set(0, 0, 0).fromArray(c.P, a * 3).lerp(V3().fromArray(c.P, a * 3 + 3), u); k >= 1 ? this.hip.copy(_v) : this.hip.lerp(_v, k); return this; }
+  // lay a clip's movement away from its first frame on top of the pose, upper body only
+  add(c, t, k) { const f = Math.round(clamp(t) * (c.n - 1)); for (const b of [1, 2, 3, 4, 5, 6, 14]) { _q.fromArray(c.Q, b * 4).invert(); _r.fromArray(c.Q, (f * NB + b) * 4); _q.multiply(_r); this.l[b].multiply(_r.identity().slerp(_q, k)); } }
+  fk(from = 0) { for (let i = from; i < NB; i++) { const a = PARENT[i]; if (a < 0) { this.q[i].multiplyQuaternions(this.yaw, this.l[i]); this.p[i].copy(this.hip).applyQuaternion(this.yaw).add(this.root); } else { this.q[i].multiplyQuaternions(this.q[a], this.l[i]); this.p[i].copy(this.R.off[i]).applyQuaternion(this.q[a]).add(this.p[a]); } if (this.adj[i]) this.q[i].premultiply(this.adj[i]); } return this; }
+  child(i) { const a = PARENT[i]; this.q[i].multiplyQuaternions(this.q[a], this.l[i]); this.p[i].copy(this.R.off[i]).applyQuaternion(this.q[a]).add(this.p[a]); }
+  bones(out) { for (let i = 0; i < NB; i++) out[i].compose(this.p[i], this.q[i], ONE).multiply(this.R.inv[i]); }
+}
+const ONE = V3(1, 1, 1), frame = (y, x, o = new M4()) => { const Y = y.clone().normalize(), X = x.clone().addScaledVector(Y, -x.dot(Y)).normalize(); return new Qt().setFromRotationMatrix(o.makeBasis(X, Y, V3().crossVectors(X, Y))); };
+function joint(a, t, l1, l2, pole) { const d = V3().subVectors(t, a); let L = d.length(); const M = (l1 + l2) * .998; if (L > M) { d.multiplyScalar(M / L); L = M; t.copy(a).add(d); } d.multiplyScalar(1 / L); const x = (l1 * l1 - l2 * l2 + L * L) / (2 * L), h = Math.sqrt(Math.max(0, l1 * l1 - x * x)), p = pole.clone().addScaledVector(d, -pole.dot(d)).normalize(); return a.clone().addScaledVector(d, x).addScaledVector(p, h); }
+const ARM = {}; const armBind = s => ARM[s] ||= (() => { const [a, b, c] = ['Arm', 'ForeArm', 'Hand'].map(k => RIG.bind[I[s + k]]), u = V3().subVectors(b.p, a.p), v = V3().subVectors(c.p, b.p), h = V3().crossVectors(u, v); return { u: frame(u, h).invert().multiply(a.q), v: frame(v, h).invert().multiply(b.q), l1: u.length(), l2: v.length() }; })();
+// arm onto a wrist target, elbow towards the pole; same hinge as the modelled elbow, so the sleeve never twists
+export function arm(S, s, wrist, pole) { const A = armBind(s), a = I[s + 'Arm'], p = S.p[a], e = joint(p, wrist, A.l1 * S.R.armK, A.l2 * S.R.armK, pole), u = V3().subVectors(e, p), v = V3().subVectors(wrist, e), h = V3().crossVectors(u, v); if (h.lengthSq() < 1e-8) h.crossVectors(u, pole); S.q[a].copy(frame(u, h)).multiply(A.u); S.q[a + 1].copy(frame(v, h)).multiply(A.v); S.p[a + 1].copy(e); S.p[a + 2].copy(wrist); S.q[a + 2].multiplyQuaternions(S.q[a + 1], _r.copy(RIG.bind[a + 1].q).invert().multiply(RIG.bind[a + 2].q)); }
+// leg onto an ankle target, keeping the knee where the clip bends it
+export function legTo(S, s, t, fwd, k = 1) { const a = I[s + 'UpLeg'], H = S.p[a], K = S.p[a + 1].clone(), F = S.p[a + 2].clone(), d = V3().subVectors(F, H).normalize(), w = V3().subVectors(K, H); w.addScaledVector(d, -w.dot(d)).addScaledVector(fwd, .06 * k); const n = joint(H, t, S.R.off[a + 1].length(), S.R.off[a + 2].length(), w); S.q[a].premultiply(_q.setFromUnitVectors(V3().subVectors(K, H).normalize(), V3().subVectors(n, H).normalize())); S.q[a + 1].premultiply(_q.setFromUnitVectors(d.subVectors(F, K).normalize(), V3().subVectors(t, n).normalize())); S.p[a + 1].copy(n); S.p[a + 2].copy(t); S.p[a + 3].copy(S.R.off[a + 3]).applyQuaternion(S.q[a + 2]).add(t); }
